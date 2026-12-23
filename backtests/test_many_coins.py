@@ -1,0 +1,37 @@
+import numpy as np, pandas as pd, pytest
+import many_coins_backtest as M
+
+
+@pytest.fixture
+def m():
+    rng = np.random.default_rng(0); i = pd.date_range("2022-01-01", periods=400); cols = [f"C{k}USDT" for k in range(12)]
+    c = pd.DataFrame(100 * np.exp(np.cumsum(rng.normal(0, .04, (400, 12)), axis=0)), index=i, columns=cols)
+    c.iloc[250:, 3] = np.nan                                              # delisted
+    return {"c": c, "o": c.shift(1), "l": c * .97, "usd": c * rng.uniform(1, 9, 12), "fund": c.fillna(0) * 0}
+
+
+def test_no_lookahead(m):
+    cut = m["c"].index[299]; part = {k: v.loc[:cut] for k, v in m.items()}
+    a, b = M.top(m, 5), M.top(part, 5)
+    pd.testing.assert_frame_equal(a.loc[:cut], b, check_freq=False)
+    pd.testing.assert_frame_equal(M.slots(m, a, 3).loc[:cut], M.slots(part, b, 3), check_freq=False)
+
+
+def test_limits(m):
+    t = M.top(m, 5); s = M.slots(m, t, 3)
+    assert t.sum(axis=1).max() == 5 and s.sum(axis=1).max() == 3 and not (s & ~t).any().any()
+    assert not s.iloc[251:, 3].any()
+
+
+def test_profit_by_hand(m):
+    d = pd.date_range("2022-01-01", periods=62); c = pd.DataFrame({"XUSDT": [100.0] * 60 + [110, 121]}, index=d)
+    m = {"c": c, "o": c.shift(1).fillna(100), "l": c.shift(1).fillna(100), "fund": c * 0}
+    x, e = M.simulate(m, c > 0, 1, 2, 500, "2022-03-01")
+    assert e.iloc[-1] == pytest.approx((500 - 1000 * .0015) + 2 * 500 * .1, rel=1e-6)      # signal at 110, in at 110, out at 121
+
+
+def test_small_orders_and_liquidation(m):
+    x, e = M.simulate(m, m["c"] > 0, 500, 2, 500, "2022-04-01")            # $2 slots
+    assert e.iloc[-1] == 500 and x["signals too small %"] == 100
+    m["l"] = m["o"] * .4
+    assert M.simulate(m, m["c"] > 0, 12, 2, 500, "2022-04-01")[0]["liquidations"] > 0
