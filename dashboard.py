@@ -1,6 +1,7 @@
 """Balance dashboard for the futures accounts: http://127.0.0.1:8765
 
   python dashboard.py            start and open the browser (keep the window open, Ctrl+C stops it)
+  python dashboard.py --paper --loop      paper accounts only (it always keeps running, --loop changes nothing)
   python dashboard.py --host 0.0.0.0      also reachable from other devices on your network, at this computer's IP address
 
 There is no login. With --host, everyone who can reach this computer can see the balances, so the live account is left out.
@@ -213,10 +214,12 @@ def main():
     ap = argparse.ArgumentParser(description="Read-only balance dashboard.")
     ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 makes it reachable from your network (no login)")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--paper", action="store_true", help="show only the paper accounts")
+    ap.add_argument("--loop", action="store_true", help="accepted for convenience: the dashboard always keeps running")
     ap.add_argument("--no-open", action="store_true", help="do not open the browser")
     a = ap.parse_args()
     network = a.host not in ("127.0.0.1", "localhost")
-    accounts = [x for x in configured() if not (network and x == "live")]
+    accounts = [x for x in (list(PAPER) if a.paper else configured()) if not (network and x == "live")]
     try:
         server = Server((a.host, a.port), handler(accounts, a.port, network))
     except OSError as e:

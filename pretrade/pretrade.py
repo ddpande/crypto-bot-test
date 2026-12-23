@@ -4,6 +4,7 @@ Run BEFORE opening any order. It reads only free public data and NEVER places an
 
   python pretrade.py                    # BTC and ETH
   python pretrade.py --coins BTC SOL    # any of the supported coins
+  python pretrade.py --paper --loop     repeat every hour (--paper changes nothing: it never trades)
   python pretrade.py --json             # also print the machine-readable report
 
 Sources (all free, no keys):
@@ -15,7 +16,7 @@ Sources (all free, no keys):
 Writes trader/pretrade.json. Education only, not financial advice.
 The news, sentiment and narrative checks are NOT backtested: they are context for a human, not proven filters.
 """
-import argparse, json, math, pathlib, sys, urllib.parse, urllib.request
+import argparse, json, math, pathlib, sys, time, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -177,15 +178,31 @@ def flags(s, fg, nw, sym, nar):
     return out
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--coins", nargs="+", default=["BTC", "ETH"], type=str.upper)
     ap.add_argument("--json", action="store_true")
-    a = ap.parse_args()
+    ap.add_argument("--paper", action="store_true", help="accepted for convenience: this script never trades")
+    ap.add_argument("--loop", action="store_true", help="repeat every hour")
+    a = ap.parse_args(argv)
     bad = [c for c in a.coins if c not in COINS]
     if bad:
         sys.exit(f"Not supported: {', '.join(bad)}. Supported: {', '.join(COINS)}")
+    if not a.loop:
+        return check(a)
+    try:
+        while True:
+            try:
+                check(a)
+            except (SystemExit, Exception) as e:  # noqa: BLE001
+                print(f"Check failed: {e}")
+            print("Next check in one hour. Ctrl+C stops it.", flush=True)
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        print("Stopped.")
 
+
+def check(a):
     fg, nar = fear_greed(), narrative()
     report = {"checked_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"), "fear_greed": fg,
               "narrative": nar, "coins": {}}

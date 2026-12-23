@@ -15,6 +15,7 @@ WARNING: in the backtest (backtests/many_coins_backtest.py) `many` lost nearly t
 
   python futures_crypto.py                         today's coins and sizes for $500, set `many`
   python futures_crypto.py --coins major           same for BTC and ETH
+  python futures_crypto.py --paper --loop          keep the paper accounts up to date every 15 minutes (--coins for one account)
   python futures_crypto.py paper --coins many      start that paper account, later: update it (missed days are filled in)
 
 The paper account uses real prices, real funding, exchange minimum orders, liquidation, and 0.07% cost per side for BTC and
@@ -298,16 +299,60 @@ def paper(which, capital, leverage, now):
     print(f"Daily log: {log}")
 
 
-def main():
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+def watch(which, capital, leverage, loop):
+    """Simulated trading with the paper accounts, once or every 15 minutes. Never talks to an account at Binance."""
+    names = [which] if which else [w for w in PAPER if paper_state(w)] or ["major"]
+    print(f"PAPER TRADING, simulated money, no key, nothing is sent. Accounts: {', '.join(names)}" + (". Ctrl+C stops it." if loop else ""), flush=True)
+    shown = {}
+    while True:
+        for w in names:
+            try:
+                now = int(get("time")["serverTime"])
+                if not paper_state(w):
+                    paper(w, capital, leverage, now)
+                st = paper_state(w)
+                rows = paper_rows(w, st, now)
+                stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+                if not rows:
+                    print(f"[{stamp}] {w:6s} ${st['capital']:,.2f} | waiting for the first fill at {st['start']} 00:15 UTC", flush=True)
+                    continue
+                for r in rows[-3:]:                                      # orders of the last days, each shown once
+                    if r["orders"] and (w, r["day"], r["orders"]) not in shown:
+                        shown[w, r["day"], r["orders"]] = True
+                        print(f"[{stamp}] {w:6s} {r['day']} {r['orders']}", flush=True)
+                eq = rows[-1]["_equity"]
+                print(f"[{stamp}] {w:6s} ${eq:,.2f} ({eq - st['capital']:+,.2f}) | holding: {', '.join(rows[-1]['holding']) or 'nothing'}", flush=True)
+            except (SystemExit, OSError, ValueError) as e:
+                if not loop:
+                    raise
+                print(f"[{datetime.now():%Y-%m-%d %H:%M}] {w:6s} not updated: {e}. Trying again in 15 minutes.", flush=True)
+        if not loop:
+            return
+        now = int(time.time() * 1000)
+        time.sleep(((now // BAR + 1) * BAR + 20_000 - now) / 1000)      # just after each 15-minute bar opens, so also at 00:15 UTC
+
+
+def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Trend long-only signals and paper trading for crypto futures. Never places orders.")
     ap.add_argument("command", nargs="?", choices=["signal", "paper"], default="signal")
-    ap.add_argument("--coins", choices=list(SLOTS), default="many")
+    ap.add_argument("--coins", choices=list(SLOTS), help="default many; with --paper: every account that exists")
+    ap.add_argument("--paper", action="store_true", help="update the paper accounts, simulated money")
+    ap.add_argument("--loop", action="store_true", help="with --paper: keep running")
     ap.add_argument("--capital", type=float)
     ap.add_argument("--leverage", type=int, choices=[1, 2])
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     if a.capital is not None and a.capital <= 0:
         ap.error("--capital must be above zero")
+    if a.loop and not (a.paper or a.command == "paper"):
+        ap.error("--loop needs --paper")
+    if a.paper or a.loop:
+        try:
+            return watch(a.coins, a.capital, a.leverage, a.loop)
+        except KeyboardInterrupt:
+            return print("Stopped. The accounts are saved.")
+    a.coins = a.coins or "many"
     now = int(get("time")["serverTime"])
     if a.command == "paper":
         paper(a.coins, a.capital, a.leverage, now)

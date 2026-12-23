@@ -51,6 +51,17 @@ API key hanya dibaca dari environment variable: `BINANCE_TESTNET_KEY`, `BINANCE_
 
 Bot order baru diuji dengan bursa tiruan, belum dengan akun Binance asli.
 
+### `--paper --loop` di semua script harian
+
+| Perintah | Yang dilakukan sampai Ctrl+C |
+|---|---|
+| `futures_crypto.py --paper --loop` | Memperbarui akun paper setiap 15 menit |
+| `futures_trader.py --paper --loop` | Sama persis dengan di atas |
+| `daily.py --paper --loop` | Memperbarui akun paper sekarang, lalu setiap hari pukul 00:16 UTC |
+| `dashboard.py --paper --loop` | Dashboard yang hanya menampilkan akun paper |
+| `coins.py --paper --loop` | Memperbarui daftar koin kalau umurnya sudah 30 hari |
+| `pretrade/pretrade.py --paper --loop` | Mengulang cek berita dan sentimen setiap jam |
+
 ## Jalan otomatis setiap hari (Windows)
 
 ```powershell
