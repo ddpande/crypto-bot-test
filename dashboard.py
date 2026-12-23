@@ -1,13 +1,17 @@
-"""Balance dashboard for the futures accounts, on this computer only: http://127.0.0.1:8765
+"""Balance dashboard for the futures accounts: http://127.0.0.1:8765
 
   python dashboard.py            start and open the browser (keep the window open, Ctrl+C stops it)
+  python dashboard.py --host 0.0.0.0      also reachable from other devices on your network, at this computer's IP address
+
+There is no login. With --host, everyone who can reach this computer can see the balances, so the live account is left out.
+Never forward the port to the internet.
 
 Shows the paper accounts of futures_crypto.py (and keeps them up to date), plus testnet and live when their keys are set in the same terminal (the
 environment variables listed in futures_trader.py). READ ONLY: it cannot place, change or cancel orders, and keys never reach
 the page. While it runs, testnet and live balances are saved every 5 minutes to trader/balance_<account>.csv; the exchange has
 no balance history to download, so time when the dashboard is closed is missing from those charts.
 """
-import argparse, csv, json, pathlib, sys, threading, time, webbrowser
+import argparse, csv, ipaddress, json, pathlib, socket, sys, threading, time, webbrowser
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -155,11 +159,11 @@ def worker(account):
         time.sleep(REFRESH[account])
 
 
-def handler(accounts, port):
+def handler(accounts, port, network=False):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             url = urlparse(self.path)
-            if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):      # blocks other websites from reading this
+            if not allowed(self.headers.get("Host") or "", port, network):
                 return self.reply(403, "text/plain", b"forbidden")
             if url.path == "/":
                 return self.reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
@@ -183,24 +187,46 @@ def handler(accounts, port):
     return Handler
 
 
+def allowed(host, port, network):
+    """Blocks other websites from reading this through a domain name of their own: only localhost and, on a network, plain IP addresses."""
+    name, _, p = host.rpartition(":")
+    if p != str(port):
+        return False
+    if name in ("127.0.0.1", "localhost"):
+        return True
+    try:
+        return network and bool(ipaddress.IPv4Address(name))
+    except ValueError:
+        return False
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads, allow_reuse_address = True, False
 
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):       # else Windows lets 0.0.0.0 and 127.0.0.1 share a port
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
 
 def main():
-    ap = argparse.ArgumentParser(description="Read-only balance dashboard on this computer.")
+    ap = argparse.ArgumentParser(description="Read-only balance dashboard.")
+    ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 makes it reachable from your network (no login)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-open", action="store_true", help="do not open the browser")
     a = ap.parse_args()
-    accounts = configured()
+    network = a.host not in ("127.0.0.1", "localhost")
+    accounts = [x for x in configured() if not (network and x == "live")]
     try:
-        server = Server(("127.0.0.1", a.port), handler(accounts, a.port))
-    except OSError:
-        sys.exit(f"Port {a.port} is in use. The dashboard may already be running, or choose another with --port.")
+        server = Server((a.host, a.port), handler(accounts, a.port, network))
+    except OSError as e:
+        sys.exit(f"Cannot open {a.host}:{a.port} ({e.strerror}). The dashboard may already be running, or choose another with --port.")
     for name in accounts:
         threading.Thread(target=worker, args=(name,), daemon=True).start()
-    url = f"http://127.0.0.1:{a.port}"
+    url = f"http://{a.host if network and a.host != '0.0.0.0' else '127.0.0.1'}:{a.port}"
     print(f"Dashboard: {url} | accounts: {', '.join(accounts)} | Ctrl+C stops it", flush=True)
+    if network:
+        print("Open to your network, WITHOUT a login. From another device use http://<IP of this computer>:" + str(a.port) + ". The live account is not shown.", flush=True)
     if not a.no_open:
         webbrowser.open(url)
     try:

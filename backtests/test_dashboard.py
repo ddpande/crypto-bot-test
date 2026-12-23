@@ -69,3 +69,26 @@ def test_server_is_local_and_leaks_nothing(monkeypatch):
     assert ask("/../futures_trader.py")[0] == 404 and ask("/api/status?account=nope")[0] == 404
     assert ask("/api/status", method="POST")[0] == 501
     s.shutdown()
+
+
+def test_network_mode(monkeypatch):
+    ok = lambda h, net=True: B.allowed(h, 8765, net)
+    assert ok("192.168.0.5:8765") and ok("localhost:8765") and ok("127.0.0.1:8765", False)
+    assert not ok("192.168.0.5:8765", False)                             # default stays local
+    assert not any(ok(h) for h in ("evil.example:8765", "192.168.0.5:80", "192.168.0.5", "", "1.2.3.4.evil.example:8765"))
+    seen = {}
+    def fake(addr, h): seen["addr"] = addr; raise OSError(1, "stop here")
+    monkeypatch.setattr(B, "Server", fake)
+    monkeypatch.setattr(B, "configured", lambda: ["paper", "testnet", "live"])
+    monkeypatch.setattr(B, "handler", lambda accounts, port, network: seen.update(accounts=accounts, network=network))
+    for argv, addr, accounts in (([], "127.0.0.1", ["paper", "testnet", "live"]), (["--host", "0.0.0.0"], "0.0.0.0", ["paper", "testnet"])):
+        monkeypatch.setattr(sys, "argv", ["dashboard.py", *argv])
+        with pytest.raises(SystemExit): B.main()
+        assert seen["addr"][0] == addr and seen["accounts"] == accounts and seen["network"] == bool(argv)
+
+
+def test_port_is_not_shared():
+    s = B.Server(("127.0.0.1", 0), None)
+    with pytest.raises(OSError):
+        B.Server(("0.0.0.0", s.server_address[1]), None)
+    s.server_close()

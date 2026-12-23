@@ -35,6 +35,7 @@ python -m venv .venv
 .venv\Scripts\python futures_crypto.py --coins major          # sinyal hari ini, tanpa API key
 .venv\Scripts\python futures_crypto.py paper --coins major    # mulai atau perbarui akun paper
 .venv\Scripts\python dashboard.py                             # dashboard di http://127.0.0.1:8765
+.venv\Scripts\python dashboard.py --host 0.0.0.0              # bisa dibuka dari perangkat lain di jaringan, TANPA login
 .venv\Scripts\python coins.py                                 # perbarui daftar koin, sebulan sekali
 ```
 
