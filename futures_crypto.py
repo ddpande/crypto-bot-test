@@ -213,7 +213,14 @@ def show_position(which, capital, leverage, now):
 def save_json(path, value):
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(value, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    for i in range(20):                                      # Windows refuses while another program is reading the file
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            if i == 19:
+                tmp.unlink(missing_ok=True)
+                raise
+            time.sleep(0.1)
 
 
 def paper_state(which):

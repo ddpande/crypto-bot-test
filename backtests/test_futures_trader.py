@@ -208,3 +208,30 @@ def test_coin_set_is_chosen_once(go):
     ex = Fake(); assert list(go(ex, coins="major")["held"]) == ["ETHUSDT"]      # SOL is LONG but not in this set
     ex.t += C.DAY
     with pytest.raises(T.Stop): go(ex, coins="many")
+
+
+def test_paper_mode_needs_no_account(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(C, "OUT", tmp_path)
+    monkeypatch.setattr(C, "get", lambda p: {"serverTime": DAY0 + 12 * 3_600_000})
+    def never(*a, **k): raise AssertionError("paper mode contacted an account")
+    monkeypatch.setattr(T, "Exchange", never); monkeypatch.setattr(T, "run", never)
+    T.main(["--paper", "--send", "--coins", "plus"])                     # --send changes nothing here
+    assert "waiting for the first fill at 2026-12-25" in capsys.readouterr().out
+    row = {"day": "2026-12-25", "finished": False, "orders": "BUY 1 X @ 2", "holding": {"X": 1}, "_equity": 512.0}
+    monkeypatch.setattr(C, "paper_rows", lambda w, st, now: [row])
+    ticks = []
+    def sleep(s):
+        assert 0 < s <= 920; ticks.append(s)
+        if len(ticks) == 2: raise KeyboardInterrupt
+    monkeypatch.setattr(T.time, "sleep", sleep)
+    T.main(["--paper", "--loop"])                                        # finds the account that exists
+    out = capsys.readouterr().out
+    assert out.count("BUY 1 X") == 1 and out.count("$512.00 (+12.00)") == 2 and "Stopped" in out
+
+
+def test_paper_loop_survives_missing_data(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(C, "OUT", tmp_path)
+    monkeypatch.setattr(C, "get", lambda p: sys.exit("Binance data unavailable"))
+    monkeypatch.setattr(T.time, "sleep", lambda s: (_ for _ in ()).throw(KeyboardInterrupt))
+    T.main(["--paper", "--loop"])
+    assert "not updated: Binance data unavailable" in capsys.readouterr().out

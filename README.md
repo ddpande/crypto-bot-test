@@ -42,12 +42,22 @@ Bot order ada di `futures_trader.py`. Tanpa `--send`, tidak ada order yang dikir
 
 ```powershell
 .venv\Scripts\python futures_trader.py --coins major                              # rencana saja
+.venv\Scripts\python futures_trader.py --paper --loop                             # uang simulasi, tanpa testnet dan API key
 .venv\Scripts\python futures_trader.py --testnet --coins major --send --loop      # testnet, uang mainan
 ```
 
 API key hanya dibaca dari environment variable: `BINANCE_TESTNET_KEY`, `BINANCE_TESTNET_SECRET`, `BINANCE_LIVE_KEY`, `BINANCE_LIVE_SECRET`. **Jangan pernah menyimpan key di repo ini.** Untuk key live, matikan izin penarikan dana dan batasi ke alamat IP Anda. Mode live meminta Anda mengetik `SEND` sebelum setiap pengiriman.
 
 Bot order baru diuji dengan bursa tiruan, belum dengan akun Binance asli.
+
+## Jalan otomatis setiap hari (Windows)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install_daily_task.ps1            # pasang
+powershell -ExecutionPolicy Bypass -File install_daily_task.ps1 -Remove    # hapus
+```
+
+Tugas ini menjalankan `daily.py` pada 00:16 UTC untuk memperbarui akun paper yang sudah dibuat. Hasilnya dicatat di `trader/daily.log`. Akun live tidak pernah disentuh.
 
 ## Isi
 

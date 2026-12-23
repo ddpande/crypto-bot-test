@@ -1,6 +1,8 @@
 """Executes the trend long-only 2x rule on Binance USDT futures. Same rule and coins as futures_crypto.py.
 
   python futures_trader.py                     show today's plan for --capital. Needs no key, sends nothing
+  python futures_trader.py --paper             update the paper accounts once: simulated money, no testnet, no key
+  python futures_trader.py --paper --loop      stay open and keep them up to date every 15 minutes
   python futures_trader.py --testnet           plan against your testnet account, sends nothing
   python futures_trader.py --testnet --send    send the orders to the testnet (play money)
   python futures_trader.py --testnet --send --loop    stay open and do that every day at 00:15 UTC
@@ -385,16 +387,50 @@ def preview(which, capital):
     print("\n".join(f"  ORDER {side} {q} {s}, about ${float(q) * ask[s]:,.2f}" for s, side, q in orders) or "  No order needed.")
 
 
+def paper(which, capital, loop):
+    """Simulated trading with the paper accounts of futures_crypto.py. Never talks to an account at Binance."""
+    names = [which] if which else [w for w in C.PAPER if C.paper_state(w)] or ["major"]
+    print(f"PAPER TRADING, simulated money, no key, nothing is sent. Accounts: {', '.join(names)}" + (". Ctrl+C stops it." if loop else ""), flush=True)
+    shown = {}
+    while True:
+        for w in names:
+            try:
+                now = int(C.get("time")["serverTime"])
+                if not C.paper_state(w):
+                    C.paper(w, capital, None, now)
+                st = C.paper_state(w)
+                rows = C.paper_rows(w, st, now)
+                stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+                if not rows:
+                    print(f"[{stamp}] {w:6s} ${st['capital']:,.2f} | waiting for the first fill at {st['start']} 00:15 UTC", flush=True)
+                    continue
+                for r in rows[-3:]:                                      # orders of the last days, each shown once
+                    if r["orders"] and (w, r["day"], r["orders"]) not in shown:
+                        shown[w, r["day"], r["orders"]] = True
+                        print(f"[{stamp}] {w:6s} {r['day']} {r['orders']}", flush=True)
+                eq = rows[-1]["_equity"]
+                print(f"[{stamp}] {w:6s} ${eq:,.2f} ({eq - st['capital']:+,.2f}) | holding: {', '.join(rows[-1]['holding']) or 'nothing'}", flush=True)
+            except (SystemExit, OSError, ValueError) as e:
+                if not loop:
+                    raise
+                print(f"[{datetime.now():%Y-%m-%d %H:%M}] {w:6s} not updated: {e}. Trying again in 15 minutes.", flush=True)
+        if not loop:
+            return
+        now = int(time.time() * 1000)
+        time.sleep(((now // C.BAR + 1) * C.BAR + 20_000 - now) / 1000)      # just after each 15-minute bar opens, so also at 00:15 UTC
+
+
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Trend long-only 2x on crypto futures. Sends nothing without --send.")
     ap.add_argument("command", nargs="?", choices=["trade", "close", "resume"], default="trade")
     where = ap.add_mutually_exclusive_group()
+    where.add_argument("--paper", action="store_true", help="simulated money, no testnet, no key")
     where.add_argument("--testnet", action="store_true", help="Binance futures testnet, play money")
     where.add_argument("--live", action="store_true", help="REAL MONEY")
     ap.add_argument("--send", action="store_true", help="send the orders (live also asks you to type SEND)")
-    ap.add_argument("--loop", action="store_true", help="repeat every day at 00:15 UTC, testnet only")
+    ap.add_argument("--loop", action="store_true", help="keep running, paper and testnet only")
     ap.add_argument("--coins", choices=list(C.SLOTS), help="coin set, needed on the first run of an account")
     ap.add_argument("--capital", type=float, help="dollars this script may use, set on the first run (default 500)")
     ap.add_argument("--max-drop", type=float, default=50, help="kill switch: %% fall from the peak (default 50)")
@@ -402,11 +438,18 @@ def main(argv=None):
     a.capital_given, a.capital = a.capital is not None, 500.0 if a.capital is None else a.capital
     if not a.capital > 0 or not 0 < a.max_drop <= 100:
         ap.error("--capital must be above 0 and --max-drop between 0 and 100")
+    if a.paper:
+        if a.command != "trade":
+            ap.error("close and resume are for --testnet and --live")
+        try:
+            return paper(a.coins, a.capital if a.capital_given else None, a.loop)
+        except KeyboardInterrupt:
+            return print("Stopped. The accounts are saved.")
     mode = "live" if a.live else "testnet" if a.testnet else None
     if mode is None and (a.send or a.loop or a.command != "trade"):
-        ap.error("choose --testnet or --live")
+        ap.error("choose --paper, --testnet or --live")
     if a.loop and (mode != "testnet" or not a.send or a.command != "trade"):
-        ap.error("--loop works only with --testnet --send")
+        ap.error("--loop works only with --paper or with --testnet --send")
     if mode is None:
         return preview(a.coins or "many", a.capital)
     while True:
