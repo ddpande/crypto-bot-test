@@ -15,7 +15,8 @@ import futures_crypto as C
 import futures_trader as T
 
 PAGE = pathlib.Path(__file__).resolve().parent / "dashboard.html"
-REFRESH = {"paper": 120, "paper_many": 120, "testnet": 60, "live": 60}      # seconds
+PAPER = {"paper": "major", "paper_plus": "plus", "paper_many": "many"}
+REFRESH = {**dict.fromkeys(PAPER, 120), "testnet": 60, "live": 60}      # seconds
 SNAPSHOT, HOUR = 300_000, 3_600_000                       # milliseconds
 CACHE = {}
 DATA = {}                                                 # account -> latest payload, replaced as a whole
@@ -83,7 +84,7 @@ def paper(which, now):
         orders += [{"time": t, "text": o} for o in r["orders"].split("; ") if o]
     equity = points[-1][1]
     held = {s: {"qty": n} for s, n in rows[-1]["holding"].items()} if rows else {}
-    return payload("paper" if which == "major" else "paper_many", which, now, equity, st["capital"], equity, max(v for _, v in points), points, held, orders,
+    return payload(next(a for a, w in PAPER.items() if w == which), which, now, equity, st["capital"], equity, max(v for _, v in points), points, held, orders,
                    "" if rows else "Akun paper belum mulai: order pertama pada 00:15 UTC.")
 
 
@@ -129,7 +130,7 @@ def exchange(mode, now, ex=None):
 
 
 def configured():
-    out = ["paper", "paper_many"]
+    out = list(PAPER)
     for mode in ("testnet", "live"):
         try:
             ReadOnly(mode)
@@ -142,7 +143,7 @@ def configured():
 def refresh(account):
     try:
         now = int(time.time() * 1000)
-        DATA[account] = paper("many" if account == "paper_many" else "major", now) if account.startswith("paper") else exchange(account, now)
+        DATA[account] = paper(PAPER[account], now) if account in PAPER else exchange(account, now)
     except (Exception, SystemExit) as e:  # noqa: BLE001  futures_crypto exits when prices are missing
         text = str(e) if isinstance(e, (T.Stop, SystemExit)) else f"{type(e).__name__} saat membaca akun"
         DATA[account] = {**DATA.get(account, {"account": account, "updated": None}), "error": text}      # keep the last good numbers

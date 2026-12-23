@@ -3,10 +3,11 @@
 NEVER PLACES AN ORDER. It reads free public prices, needs no API key, and only prints and writes files.
 
 Rule: a coin is LONG while its last finished daily close (00:00 UTC) is above its 50-day average, otherwise flat. Never short.
-Two coin sets, each with its own paper account:
+Three coin sets, each with its own paper account:
   many    trader/coins.json, market cap above $50 million (refresh about once a month: python coins.py), at most 10 held
   major   BTC and ETH, at most 2 held
-The account is split into 10 or 2 equal slots, position = leverage x slot. A coin keeps its slot until its signal ends. A free
+  plus    BTC, ETH, XRP, SOL, HYPE and 1000PEPE, all 6 can be held (backtests/plus_coins_backtest.py)
+The account is split into 10, 2 or 6 equal slots, position = leverage x slot. A coin keeps its slot until its signal ends. A free
 slot goes to the largest coin by market cap with a LONG signal that the slot can afford. Empty slots stay in cash. Once a day
 at 00:15 UTC.
 
@@ -17,7 +18,7 @@ WARNING: in the backtest (backtests/many_coins_backtest.py) `many` lost nearly t
   python futures_crypto.py paper --coins many      start that paper account, later: update it (missed days are filled in)
 
 The paper account uses real prices, real funding, exchange minimum orders, liquidation, and 0.07% cost per side for BTC and
-ETH, 0.15% for other coins. Files in trader/: futures_crypto_paper (major) and futures_crypto_paper_many, .json and .csv.
+ETH, 0.15% for other coins. Files in trader/: futures_crypto_paper (major), futures_crypto_paper_many and futures_crypto_paper_plus, .json and .csv.
 To start over, delete the .json file.
 
 Backtests: backtests/many_coins_backtest.py and futures_levels_backtest.py. The rule can lose most of the account and its edge
@@ -29,8 +30,9 @@ from datetime import datetime, timezone
 
 API = "https://fapi.binance.com/fapi/v1/"
 OUT = pathlib.Path(__file__).resolve().parent / "trader"
-PAPER = {"major": "futures_crypto_paper", "many": "futures_crypto_paper_many"}
-SLOTS = {"major": 2, "many": 10}
+PAPER = {"major": "futures_crypto_paper", "many": "futures_crypto_paper_many", "plus": "futures_crypto_paper_plus"}
+SLOTS = {"major": 2, "many": 10, "plus": 6}
+PLUS = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "HYPEUSDT", "1000PEPEUSDT"]
 COINS = {"BTCUSDT": 50.0, "ETHUSDT": 20.0}              # smallest order in dollars, used when no exchange rules are given
 MA, LEVERAGE, COST, COST_OTHER, MAINT, MAINT_OTHER, STEP = 50, 2, 0.0007, 0.0015, 0.005, 0.015, 0.001
 DAY, BAR = 86_400_000, 900_000                          # milliseconds
@@ -62,6 +64,8 @@ def universe(which="many"):
     """Coins from the largest to the smallest market cap."""
     if which == "major":
         return list(COINS)
+    if which == "plus":
+        return list(PLUS)
     f = OUT / "coins.json"
     if not f.exists():
         sys.exit("The coin list is missing. Run: python coins.py")
@@ -291,7 +295,7 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Trend long-only signals and paper trading for crypto futures. Never places orders.")
     ap.add_argument("command", nargs="?", choices=["signal", "paper"], default="signal")
-    ap.add_argument("--coins", choices=["many", "major"], default="many")
+    ap.add_argument("--coins", choices=list(SLOTS), default="many")
     ap.add_argument("--capital", type=float)
     ap.add_argument("--leverage", type=int, choices=[1, 2])
     a = ap.parse_args()

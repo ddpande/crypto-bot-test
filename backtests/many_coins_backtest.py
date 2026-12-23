@@ -73,19 +73,21 @@ def slots(m, member, k, order=None):
     return pd.DataFrame(out, index=member.index, columns=member.columns)
 
 
-def simulate(m, member, n, lev, capital, start):
+def simulate(m, member, n, lev, capital, start, other_cost=0.0015):
+    """`n`: number of slots, one number or one per day."""
     c = m["c"]
     sig = (c > c.rolling(MA).mean()).shift(1, fill_value=False) & member
     cols = sig.columns[sig.loc[start:].any()]
     o, l, cl, fu, s = (x[cols].loc[start:].values for x in (m["o"], m["l"], c, m["fund"], sig))
     least = np.array([MIN.get(k, 5.0) for k in cols])
-    cost = np.array([0.0007 if k in ("BTCUSDT", "ETHUSDT") else 0.0015 for k in cols])
+    cost = np.array([0.0007 if k in ("BTCUSDT", "ETHUSDT") else other_cost for k in cols])
+    n = pd.Series(n, index=c.index).loc[start:].values
     btc = np.array([k == "BTCUSDT" for k in cols])
     eq, q, path, liq, skipped, want_n = capital, np.zeros(len(cols)), [], 0, 0, 0
     for i in range(len(o)):
         px = o[i]
         live = np.isfinite(px)
-        tgt = np.where(live & s[i], lev * eq / n, 0.0)
+        tgt = np.where(live & s[i], lev * eq / n[i], 0.0)
         tgt = np.where(btc & live, np.floor(tgt / np.where(live, px, 1) / 0.001) * 0.001 * np.where(live, px, 1), tgt)
         have = np.where(live, q * np.where(live, px, 0), 0)
         want_n += (live & s[i]).sum()

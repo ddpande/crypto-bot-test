@@ -13,7 +13,7 @@ Keys come from environment variables only and are never printed or saved:
 For a live key: enable futures only, never withdrawals, and restrict it to your IP address.
 
 What it does: long while a coin's last daily close (00:00 UTC) is above its 50-day average, otherwise flat; never short. Coin
-sets: `many` is trader/coins.json (market cap above $50 million), at most 10 held; `major` is BTC and ETH. Each held coin gets
+sets: `many` is trader/coins.json (market cap above $50 million), at most 10 held; `major` is BTC and ETH; `plus` adds XRP, SOL, HYPE and PEPE. Each held coin gets
 an equal slot of the allocation at 2x, isolated margin, market orders, once per UTC day.
 You choose the set with --coins on the first run and the account keeps it. In the backtest `many` lost nearly the whole
 account while `major` made money. The allocation is --capital on the first run and
@@ -287,7 +287,7 @@ def run(mode, a, ex=None):
     st = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else None
     which = st.get("coins", "major") if st else a.coins
     if which is None:
-        raise Stop("Choose the coins for this account: --coins major (BTC and ETH) or --coins many. In the backtest `many` lost nearly everything.")
+        raise Stop("Choose the coins for this account: --coins major (BTC and ETH), --coins plus (those, XRP, SOL, HYPE and PEPE) or --coins many. In the backtest `many` lost nearly everything.")
     if a.coins and a.coins != which:
         raise Stop(f"This account trades the set `{which}`. To change it: close, then delete {state_file}")
     ex.coins, slots = C.universe(which), C.SLOTS[which]
@@ -395,7 +395,7 @@ def main(argv=None):
     where.add_argument("--live", action="store_true", help="REAL MONEY")
     ap.add_argument("--send", action="store_true", help="send the orders (live also asks you to type SEND)")
     ap.add_argument("--loop", action="store_true", help="repeat every day at 00:15 UTC, testnet only")
-    ap.add_argument("--coins", choices=["many", "major"], help="coin set, needed on the first run of an account")
+    ap.add_argument("--coins", choices=list(C.SLOTS), help="coin set, needed on the first run of an account")
     ap.add_argument("--capital", type=float, help="dollars this script may use, set on the first run (default 500)")
     ap.add_argument("--max-drop", type=float, default=50, help="kill switch: %% fall from the peak (default 50)")
     a = ap.parse_args(argv)

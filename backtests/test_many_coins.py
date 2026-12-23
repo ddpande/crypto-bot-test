@@ -35,3 +35,12 @@ def test_small_orders_and_liquidation(m):
     assert e.iloc[-1] == 500 and x["signals too small %"] == 100
     m["l"] = m["o"] * .4
     assert M.simulate(m, m["c"] > 0, 12, 2, 500, "2022-04-01")[0]["liquidations"] > 0
+
+
+def test_slots_can_change_by_day(m):
+    n = pd.Series(5, index=m["c"].index); t = M.top(m, 5)
+    a, b = M.simulate(m, t, 5, 2, 500, "2022-04-01")[1], M.simulate(m, t, n, 2, 500, "2022-04-01")[1]
+    pd.testing.assert_series_equal(a, b)
+    n.loc["2022-08-01":] = 10
+    c = M.simulate(m, t, n, 2, 500, "2022-04-01")[1]
+    assert (c.loc[:"2022-07-31"] == a.loc[:"2022-07-31"]).all() and c.iloc[-1] != a.iloc[-1]

@@ -67,3 +67,11 @@ def test_paper_continues_from_saved_days(tmp_path, monkeypatch, data):
     want = C.simulate(data, start, 500, 2)[:30]
     assert len(st["days"]) == 30 and st["days"][-1]["_equity"] == pytest.approx(want[-1]["_equity"], rel=1e-9)
     assert any(r["holding"] for r in rows)
+
+
+def test_plus_set(monkeypatch):
+    coins = C.universe("plus")
+    assert len(coins) == C.SLOTS["plus"] == 6 and {"SOLUSDT", "HYPEUSDT", "XRPUSDT", "1000PEPEUSDT"} < set(coins)
+    assert set(C.PAPER) == set(C.SLOTS) and len(set(C.PAPER.values())) == 3
+    import dashboard
+    assert set(dashboard.PAPER.values()) == set(C.SLOTS)
