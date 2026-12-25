@@ -37,7 +37,7 @@ def load():
                 if len(x):
                     # the payment at 00:00 belongs to the day before
                     fund[s] = x.groupby((pd.to_datetime(x.t, unit="ms").dt.round("min") - pd.Timedelta(minutes=1)).dt.normalize()).r.sum()
-    m = {k: pd.DataFrame({s: d[k] for s, d in raw.items()}).sort_index().astype(float) for k in ("o", "l", "c", "usd")}
+    m = {k: pd.DataFrame({s: d[k] for s, d in raw.items()}).sort_index().astype(float) for k in ("o", "h", "l", "c", "usd")}
     f = pd.DataFrame(fund).reindex(index=m["c"].index)
     f = f.where(f.notna(), np.nan).apply(lambda c: c.fillna(f.median(axis=1)))
     rest = m["c"].columns.difference(f.columns)
@@ -54,10 +54,18 @@ def top(m, n):
     return (r <= n).where(first, axis=0).astype(float).ffill().fillna(0) > 0
 
 
-def slots(m, member, k, order=None):
+def direction(c, member, side="long"):
+    """+1 long, -1 short, 0 flat, decided by the close of the day before. `side`: long, short, or both."""
+    ma = c.rolling(MA).mean()
+    up, down = c > ma, c < ma
+    s = (up * 1.0 if side != "short" else up * 0.0) - (down * 1.0 if side != "long" else down * 0.0)
+    return s.shift(1).fillna(0) * member
+
+
+def slots(m, member, k, order=None, side="long"):
     """`order`: fixed ranking, best first. Otherwise by dollar volume of the previous 30 days."""
     c = m["c"]
-    sig = ((c > c.rolling(MA).mean()).shift(1, fill_value=False) & member).values
+    sig = direction(c, member, side).values != 0
     size = m["usd"].rolling(30, min_periods=30).mean().shift(1).fillna(0).values
     if order:
         rank = {s: -i for i, s in enumerate(order)}
@@ -73,34 +81,37 @@ def slots(m, member, k, order=None):
     return pd.DataFrame(out, index=member.index, columns=member.columns)
 
 
-def simulate(m, member, n, lev, capital, start, other_cost=0.0015):
+def simulate(m, member, n, lev, capital, start, other_cost=0.0015, side="long"):
     """`n`: number of slots, one number or one per day."""
     c = m["c"]
-    sig = (c > c.rolling(MA).mean()).shift(1, fill_value=False) & member
-    cols = sig.columns[sig.loc[start:].any()]
+    sig = direction(c, member, side)
+    cols = sig.columns[(sig.loc[start:] != 0).any()]
     o, l, cl, fu, s = (x[cols].loc[start:].values for x in (m["o"], m["l"], c, m["fund"], sig))
+    h = l if side == "long" else m["h"][cols].loc[start:].values
     least = np.array([MIN.get(k, 5.0) for k in cols])
     cost = np.array([0.0007 if k in ("BTCUSDT", "ETHUSDT") else other_cost for k in cols])
     n = pd.Series(n, index=c.index).loc[start:].values
-    btc = np.array([k == "BTCUSDT" for k in cols])
+    btc = np.array([k == "BTCUSDT" for k in cols], bool)
     eq, q, path, liq, skipped, want_n = capital, np.zeros(len(cols)), [], 0, 0, 0
     for i in range(len(o)):
         px = o[i]
         live = np.isfinite(px)
-        tgt = np.where(live & s[i], lev * eq / n[i], 0.0)
-        tgt = np.where(btc & live, np.floor(tgt / np.where(live, px, 1) / 0.001) * 0.001 * np.where(live, px, 1), tgt)
+        on = live & (s[i] != 0)
+        tgt = np.where(on, s[i] * lev * eq / n[i], 0.0)
+        tgt = np.where(btc & live, np.sign(tgt) * np.floor(np.abs(tgt) / np.where(live, px, 1) / 0.001) * 0.001 * np.where(live, px, 1), tgt)
         have = np.where(live, q * np.where(live, px, 0), 0)
-        want_n += (live & s[i]).sum()
+        want_n += on.sum()
         small = np.abs(tgt - have) < least
-        new = np.where(live & s[i], np.where(small, have, tgt), 0)
-        skipped += (live & s[i] & (new == 0)).sum()
+        new = np.where(on, np.where(small, have, tgt), 0)
+        skipped += (on & (new == 0)).sum()
         eq -= (np.abs(new - have) * cost).sum()
         nxt = np.where(np.isfinite(o[i + 1]), o[i + 1], cl[i]) if i + 1 < len(o) else cl[i]
         nxt = np.where(np.isfinite(nxt), nxt, px)
         ret = np.where(live, nxt / np.where(live, px, 1) - 1, 0)
         low = np.where(live, l[i] / np.where(live, px, 1) - 1, 0)
-        dead = (new > 0) & (low <= -(1 / lev - 0.015))
-        pnl = np.where(dead, -new / lev, np.maximum(new * (ret - fu[i]), -new / lev))
+        high = np.where(live, h[i] / np.where(live, px, 1) - 1, 0)
+        dead = (new > 0) & (low <= -(1 / lev - 0.015)) | (new < 0) & (high >= 1 / lev - 0.015)
+        pnl = np.where(dead, -np.abs(new) / lev, np.maximum(new * (ret - fu[i]), -np.abs(new) / lev))
         liq += dead.sum()
         q = np.where(dead | ~live, 0, np.where(live, new / np.where(live, px, 1), 0))
         eq = max(eq + pnl.sum(), 0)

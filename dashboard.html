@@ -61,7 +61,7 @@ details{margin-top:12px}summary{cursor:pointer;color:var(--ink2);font-size:13px}
   </div>
 </main>
 <script>
-const $=id=>document.getElementById(id),NS='http://www.w3.org/2000/svg',NAMES={paper:'Paper BTC/ETH',paper_plus:'Paper 6 koin',paper_many:'Paper banyak koin',testnet:'Testnet',live:'Live'};
+const $=id=>document.getElementById(id),NS='http://www.w3.org/2000/svg',NAMES={paper:'Paper BTC/ETH',paper_major_ls:'BTC/ETH long+short',paper_plus:'Paper 6 koin',paper_plus_ls:'6 koin long+short',paper_many:'Paper banyak koin',testnet:'Testnet',live:'Live'};
 const DAYS={'7 hari':7,'30 hari':30,'Semua':0};
 let account='paper',range='Semua',current=null,shown=[];
 const num=(v,d=2)=>v.toLocaleString('id-ID',{minimumFractionDigits:d,maximumFractionDigits:d});
@@ -90,10 +90,10 @@ function render(d){
   $('note').hidden=!d.note;$('note').textContent=d.note;
   document.querySelectorAll('.ex').forEach(e=>e.hidden=d.account.startsWith('paper'));
   const mine=d.coins.filter(c=>c.held),rest=d.coins.filter(c=>!c.held),name=c=>c.symbol.replace(/USDT$/,'');
-  $('slots').textContent=`${mine.length} dari ${d.slots} slot terisi. ${d.long} dari ${d.watched} koin yang dipantau sedang LONG.`+(mine.length?'':' Belum ada posisi.');
-  $('coins').closest('.scroll').hidden=!mine.length;$('waiting').hidden=!rest.length;$('waitingLabel').textContent=`Koin LONG lain yang tidak dipegang (${rest.length})`;
-  $('others').replaceChildren(...rest.map(c=>row([name(c),price(c.price),price(c.average)])));
-  $('coins').replaceChildren(...mine.map(c=>{const cells=[name(c),c.signal,price(c.price),price(c.average),c.qty.toLocaleString('id-ID',{maximumFractionDigits:3}),money(c.value)];
+  $('slots').textContent=`${mine.length} dari ${d.slots} slot terisi. ${d.long} dari ${d.watched} koin yang dipantau sedang LONG${d.short?`, ${d.short} SHORT`:''}.`+(mine.length?'':' Belum ada posisi.');
+  $('coins').closest('.scroll').hidden=!mine.length;$('waiting').hidden=!rest.length;$('waitingLabel').textContent=`Koin ${d.short?'bersinyal':'LONG'} lain yang tidak dipegang (${rest.length})`;
+  $('others').replaceChildren(...rest.map(c=>row([name(c)+(d.short?' ('+c.signal+')':''),price(c.price),price(c.average)])));
+  $('coins').replaceChildren(...mine.map(c=>{const cells=[name(c),c.signal,price(c.price),price(c.average),c.qty.toLocaleString('id-ID',{maximumFractionDigits:3}),money(Math.abs(c.value))];
     if(!d.account.startsWith('paper'))cells.push(el('td',c.pnl==null?'–':signed(c.pnl),c.pnl>0?'up':c.pnl<0?'down':''),c.liquidation?price(c.liquidation):'–');return row(cells)}));
   $('noOrders').hidden=d.orders.length>0;$('orders').replaceChildren(...d.orders.map(o=>row([when(o.time),o.text])));
   $('updated').textContent='Diperbarui '+when(d.updated)+'. Sinyal dihitung sekali sehari pukul '+clock(0)+' dan jadwal order pukul '+clock(15)+', waktu komputer ini.';

@@ -44,3 +44,26 @@ def test_slots_can_change_by_day(m):
     n.loc["2022-08-01":] = 10
     c = M.simulate(m, t, n, 2, 500, "2022-04-01")[1]
     assert (c.loc[:"2022-07-31"] == a.loc[:"2022-07-31"]).all() and c.iloc[-1] != a.iloc[-1]
+
+
+def test_short_side_by_hand():
+    d = pd.date_range("2022-01-01", periods=62); c = pd.DataFrame({"XUSDT": [100.0] * 60 + [90, 81]}, index=d)
+    o = c.shift(1).fillna(100)
+    m = {"c": c, "o": o, "h": o, "l": c, "fund": c * 0 + .001}
+    x, e = M.simulate(m, c > 0, 1, 2, 500, "2022-03-01", side="both")
+    assert e.iloc[-1] == pytest.approx((500 - 1000 * .0015) * (1 + 0) + 2 * 500 * (.1 + .001), abs=.4)      # short at 90, out at 81, funding received
+    assert M.simulate(m, c > 0, 1, 2, 500, "2022-03-01")[1].iloc[-1] == 500      # long only stays flat
+    m["h"] = o * 1.6
+    x, e = M.simulate(m, c > 0, 1, 2, 500, "2022-03-01", side="both")
+    assert x["liquidations"] == 1 and e.iloc[-1] < 1
+
+
+def test_both_agrees_with_futures_levels():
+    """Two independent simulators, BTC and ETH, long and short. They differ a little: daily open against 00:15 fills."""
+    import futures_levels_backtest as F
+    m, _, _ = M.load(); two = {k: v[["BTCUSDT", "ETHUSDT"]] for k, v in m.items()}
+    a = M.simulate(two, two["c"].notna(), 2, 1, 500, "2024-01-01", side="both")[1]
+    b = F.bars(); e, _ = F.simulate(b, F.signals(b["signal"])["trend_ls"], 1, 500, "2024-01-01")
+    e.index = pd.DatetimeIndex(e.index).tz_localize(None)
+    r = pd.concat([a.pct_change(), e.pct_change()], axis=1).dropna()
+    assert r.corr().iloc[0, 1] > .97

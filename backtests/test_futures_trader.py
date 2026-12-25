@@ -235,3 +235,57 @@ def test_paper_loop_survives_missing_data(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(T.time, "sleep", lambda s: (_ for _ in ()).throw(KeyboardInterrupt))
     T.main(["--paper", "--loop"])
     assert "not updated: Binance data unavailable" in capsys.readouterr().out
+
+
+@pytest.fixture
+def ls(go, monkeypatch):
+    """The fake account, on a set that may short: side -1 where go.up is False."""
+    monkeypatch.setattr(C, "SLOTS", {"many": 2, "major": 2, "major_ls": 2})
+    monkeypatch.setattr(C, "universe", lambda which="many": ["BTCUSDT", "ETHUSDT"])
+    last = {"BTCUSDT": 45000.0, "ETHUSDT": 1500.0}
+    monkeypatch.setattr(T, "signals", lambda now, coins=(), held=(), short=False: (now // C.DAY * C.DAY, {s: (1 if go.up[s] else -1 if short else 0, last[s], 1.0) for s in last}))
+    return lambda ex, *a, **kw: go(ex, *a, **{"coins": "major_ls", **kw})
+
+
+class Both(Fake):
+    """Accepts shorts, but like Binance refuses a reduce-only order that would grow or flip a position."""
+    def http(self, method, url, headers):
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+        if method == "POST" and "side" in q:
+            n = D(q["quantity"]) * (1 if q["side"] == "BUY" else -1); have = self.pos[q["symbol"]]
+            if q.get("reduceOnly") == "true": assert have * n < 0 and abs(n) <= abs(have)
+            else:
+                assert have * n >= 0                                     # one order never crosses zero
+                if q["side"] == "SELL": url = url.replace("side=SELL", "side=SELL&reduceOnly=true")      # past the long-only check in Fake
+        return super().http(method, url, headers)
+
+
+def test_short_cycle(go, ls):
+    go.up["BTCUSDT"] = False
+    ex = Both(); st = ls(ex)
+    assert ex.order_list() == [("BTCUSDT", "SELL", "0.010"), ("ETHUSDT", "BUY", "0.323")] and st["held"] == {"BTCUSDT": "-0.010", "ETHUSDT": "0.323"}
+    ex.t += C.DAY; ls(ex); assert len(ex.order_list()) == 2               # nothing changed
+    go.up.update(BTCUSDT=True, ETHUSDT=False); ex.t += C.DAY; st = ls(ex)      # both flip: closes first, then opens
+    assert ex.order_list()[2:] == [("BTCUSDT", "BUY", "0.010"), ("ETHUSDT", "SELL", "0.323"), ("BTCUSDT", "BUY", "0.010"), ("ETHUSDT", "SELL", "0.323")]
+    assert st["held"] == {"BTCUSDT": "0.010", "ETHUSDT": "-0.323"}
+    ex.t += C.DAY; ex.price["ETHUSDT"] = 3000.0; ls(ex)                    # a short that grew too big is bought back in part
+    assert ex.order_list()[-1] == ("ETHUSDT", "BUY", "0.162")
+    st = ls(ex, "close"); assert not any(ex.pos.values()) and st["held"] == {} and st["halted"]
+
+
+def test_short_guards(go, ls):
+    go.up["BTCUSDT"] = False
+    ex = Both(); ls(ex); ex.t += C.DAY; ex.pos["BTCUSDT"] = D("-0.02")     # someone added to the short
+    with pytest.raises(T.Stop): ls(ex)
+    ex.pos["BTCUSDT"] = D("0.01")                                         # or turned it around
+    with pytest.raises(T.Stop): ls(ex)
+    ex.pos["BTCUSDT"] = D(0); ls(ex); assert ex.pos["BTCUSDT"] < 0         # liquidated: allowed to open again
+    go.up["BTCUSDT"] = True; ex.t += C.DAY; ex.fail = "BTCUSDT"; n = len(ex.order_list())
+    with pytest.raises(T.Stop): ls(ex)                                    # the close is refused, so the long is not opened
+    assert [o[0] for o in ex.order_list()[n:]].count("BTCUSDT") == 1 and D(go.state["held"]["BTCUSDT"]) < 0
+
+
+def test_long_only_account_cannot_open_a_short(tmp_path):
+    ex = Both(); st = {"held": {}}
+    with pytest.raises(T.Stop): T.execute(ex, [("BTCUSDT", "SELL", D("0.01"))], st, DAY0, tmp_path / "s", tmp_path / "l", 500)
+    assert ex.sent == []

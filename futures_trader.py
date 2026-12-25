@@ -1,4 +1,4 @@
-"""Executes the trend long-only 2x rule on Binance USDT futures. Same rule and coins as futures_crypto.py.
+"""Executes the 2x trend rule on Binance USDT futures. Same rule and coins as futures_crypto.py.
 
   python futures_trader.py                     show today's plan for --capital. Needs no key, sends nothing
   python futures_trader.py --paper             update the paper accounts once: simulated money, no testnet, no key
@@ -14,8 +14,9 @@ Keys come from environment variables only and are never printed or saved:
   testnet  BINANCE_TESTNET_KEY, BINANCE_TESTNET_SECRET         live  BINANCE_LIVE_KEY, BINANCE_LIVE_SECRET
 For a live key: enable futures only, never withdrawals, and restrict it to your IP address.
 
-What it does: long while a coin's last daily close (00:00 UTC) is above its 50-day average, otherwise flat; never short. Coin
-sets: `many` is trader/coins.json (market cap above $50 million), at most 10 held; `major` is BTC and ETH; `plus` adds XRP, SOL, HYPE and PEPE. Each held coin gets
+What it does: long while a coin's last daily close (00:00 UTC) is above its 50-day average, otherwise flat. Coin
+sets: `many` is trader/coins.json (market cap above $50 million), at most 10 held; `major` is BTC and ETH; `plus` adds XRP, SOL, HYPE and PEPE.
+`major_ls` and `plus_ls` are the same coins but SHORT instead of flat below the average; the other sets never short. Each held coin gets
 an equal slot of the allocation at 2x, isolated margin, market orders, once per UTC day.
 You choose the set with --coins on the first run and the account keeps it. In the backtest `many` lost nearly the whole
 account while `major` made money. The allocation is --capital on the first run and
@@ -24,7 +25,8 @@ It stops without trading when: data is missing, the account is in hedge mode, a 
 changed by someone else, there are open orders on listed coins, or an order result is unclear. A coin with a wide spread or an
 order that Binance rejects is skipped and reported.
 Kill switch: if the allocation falls --max-drop % from its peak (default 50), it closes everything and halts.
-There is no stop-loss, as in the backtest: between daily runs a coin can lose its whole margin (about a 50% price fall).
+There is no stop-loss, as in the backtest: between daily runs a coin can lose its whole margin (about a 50% price move
+against the position; for a short that is a rise, and coins can rise that fast).
 
 The backtests of this rule lost most of the account at times and the edge did not pass the luck test. Education only, not financial advice.
 """
@@ -145,12 +147,12 @@ class Exchange:
                 raise
         self.call("POST", "/fapi/v1/leverage", symbol=sym, leverage=C.LEVERAGE)
 
-    def market(self, sym, side, qty):
+    def market(self, sym, side, qty, opens=None):
         """Send one market order and wait for its final status."""
         cid = f"trend50-{time.time_ns() // 1000}"
         p = dict(symbol=sym, side=side, type="MARKET", quantity=format(qty, "f"), newClientOrderId=cid, newOrderRespType="RESULT")
-        if side == "SELL":
-            p["reduceOnly"] = "true"                                     # a sell can never open a short
+        if not (side == "BUY" if opens is None else opens):
+            p["reduceOnly"] = "true"                                     # an order that closes can never open the other side
         try:
             o = self.call("POST", "/fapi/v1/order", **p)
         except Unclear:
@@ -169,11 +171,11 @@ class Exchange:
 
 
 # ---------------------------------------------------------------- plan
-def signals(now, coins, held=()):
+def signals(now, coins, held=(), short=False):
     day = now // C.DAY * C.DAY
     names = list(dict.fromkeys(list(coins) + list(held)))
-    sig = C.signals(C.closes(names, day, now), day, held)
-    return day, {s: v if s in coins else (False, v[1], v[2]) for s, v in sig.items()}      # off the coin list: sell
+    sig = C.signals(C.closes(names, day, now), day, held, short)
+    return day, {s: v if s in coins else (0, v[1], v[2]) for s, v in sig.items()}      # off the coin list: close
 
 
 def choose(sig, held, slot, rules, slots):
@@ -182,20 +184,28 @@ def choose(sig, held, slot, rules, slots):
     return C.pick(sig, held, slots, ok)
 
 
-def plan(chosen, held, slot, ask, rules):
-    """Orders [(symbol, side, quantity)] that turn `held` into the target, sells first."""
-    orders = []
+def closing(have):
+    return "SELL" if have > 0 else "BUY"
+
+
+def plan(chosen, held, slot, ask, rules, sig=None):
+    """Orders [(symbol, side, quantity)] that turn `held` into the target. Orders that close or shrink a position come first.
+    Turning a long into a short takes two orders: close, then open."""
+    first, then = [], []
     for s in dict.fromkeys(list(held) + chosen):
-        have = held.get(s, Decimal(0))
+        have, side = held.get(s, Decimal(0)), sig[s][0] if sig and s in sig else 1
+        if have and (s not in chosen or have * side < 0):
+            first.append((s, closing(have), abs(have)))
+            have = Decimal(0)
         if s not in chosen:
-            orders.append((s, "SELL", have))
-        elif s in ask and s in rules:
+            continue
+        if s in ask and s in rules:
             step, least = rules[s]["step"], rules[s]["min"]
             want = (Decimal(str(slot / ask[s])) / step).quantize(Decimal(1), ROUND_DOWN) * step
-            diff = want - have
+            diff = want - abs(have)
             if want > 0 and float(want) * ask[s] >= least and float(abs(diff)) * ask[s] >= least:
-                orders.append((s, "BUY" if diff > 0 else "SELL", abs(diff)))
-    return sorted(orders, key=lambda o: o[1] == "BUY")
+                (then if diff > 0 else first).append((s, "BUY" if diff * side > 0 else "SELL", abs(diff)))
+    return first + then
 
 
 def quotes(ex, names):
@@ -256,16 +266,24 @@ def confirm(mode, orders):
     return input(f"\nREAL MONEY. Type SEND to send {len(orders)} order(s), anything else to stop: ").strip() == "SEND"
 
 
-def execute(ex, orders, st, day, state_file, log_file, allocation):
-    """Returns the problems of single coins. An unclear result stops everything."""
-    problems = []
+def execute(ex, orders, st, day, state_file, log_file, allocation, short=False):
+    """Returns (problems of single coins, coins that could not be closed). An unclear result stops everything."""
+    problems, stuck = [], set()
     for s, side, qty in orders:
         try:
-            if side == "BUY" and s not in st["held"]:
+            have = Decimal(st["held"].get(s, "0"))
+            opens = have == 0 or (have > 0) == (side == "BUY")
+            if s in stuck:
+                continue                                                 # the old position is still there: do not open the new one
+            if opens and side == "SELL" and not short:
+                raise Stop(f"{s}: this account never shorts. Nothing more was sent.")
+            if opens and not have:
                 ex.prepare(s)
-            o = ex.market(s, side, qty)
+            o = ex.market(s, side, qty, opens)
         except Rejected as e:
             problems.append(f"{side} {s}: {e}")
+            if not opens:
+                stuck.add(s)
             continue
         done = Decimal(o.get("executedQty", "0"))
         now_held = Decimal(st["held"].get(s, "0")) + (done if side == "BUY" else -done)
@@ -279,7 +297,9 @@ def execute(ex, orders, st, day, state_file, log_file, allocation):
         print(f"  {o['status']}: {side} {done} {s} at {o.get('avgPrice')}")
         if done != qty:
             problems.append(f"{side} {s}: only {done} of {qty} was filled")
-    return problems
+            if not opens:
+                stuck.add(s)
+    return problems, stuck
 
 
 def run(mode, a, ex=None):
@@ -289,10 +309,10 @@ def run(mode, a, ex=None):
     st = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else None
     which = st.get("coins", "major") if st else a.coins
     if which is None:
-        raise Stop("Choose the coins for this account: --coins major (BTC and ETH), --coins plus (those, XRP, SOL, HYPE and PEPE) or --coins many. In the backtest `many` lost nearly everything.")
+        raise Stop("Choose the coins for this account: --coins major (BTC and ETH), --coins plus (those, XRP, SOL, HYPE and PEPE), --coins major_ls or plus_ls (the same coins, also short) or --coins many. In the backtest `many` lost nearly everything.")
     if a.coins and a.coins != which:
         raise Stop(f"This account trades the set `{which}`. To change it: close, then delete {state_file}")
-    ex.coins, slots = C.universe(which), C.SLOTS[which]
+    ex.coins, slots, short = C.universe(which), C.SLOTS[which], C.can_short(which)
     now = ex.now()
     ex.check_account()
     equity, everything = ex.equity(), ex.positions()
@@ -317,9 +337,9 @@ def run(mode, a, ex=None):
     # A smaller position than recorded means a liquidation or a manual close. Anything else was opened by someone else.
     for s in {**held, **mine}:
         q, own = held.get(s, Decimal(0)), mine.get(s, Decimal(0))
-        if q < 0 or q > own:
+        if q * own < 0 or abs(q) > abs(own):
             raise Stop(f"{s} position is {q}, but this script opened {own}. Fix it by hand in Binance first.")
-        if q < own:
+        if q != own:
             print(f"WARNING: {s} position is {q}, expected {own}. It was liquidated or closed by hand.")
     st["held"] = {s: str(q) for s, q in held.items()}
 
@@ -333,7 +353,7 @@ def run(mode, a, ex=None):
     halt = "closed by you" if a.command == "close" else f"fell {drop:.0f}% from its peak" if drop >= a.max_drop else st["halted"]
     if halt:
         print(f"HALTED: {halt}. Target is flat. Use 'resume' to trade again.")
-        orders, ask = [(s, "SELL", q) for s, q in held.items()], {}
+        orders, ask = [(s, closing(q), abs(q)) for s, q in held.items()], {}
     elif st["done"] == C.date(day):
         return print(f"Already done for {C.date(day)}. Next run after 00:15 UTC.")
     else:
@@ -341,12 +361,12 @@ def run(mode, a, ex=None):
             raise Stop("The rule trades at 00:15 UTC. Run this again after that.")
         if now > day + LATE_HOURS * 3_600_000:
             print(f"Note: running {(now - day) / 3_600_000:.0f} hours after the signal. The backtest filled at 00:15 UTC; late fills did worse.")
-        day, sig = signals(now, ex.coins, held)
+        day, sig = signals(now, ex.coins, held, short) if short else signals(now, ex.coins, held)
         rules, slot = ex.rules(), C.LEVERAGE * usable / slots
         chosen = choose(sig, held, slot, rules, slots)
-        print(f"  {sum(v[0] for v in sig.values())} of {len(sig)} coins are LONG. Slots: {len(chosen)} of {slots} used, ${slot:,.2f} each: {', '.join(chosen) or 'none'}")
+        print(f"  {len(sig)} coins: {C.count(sig)}. Slots: {len(chosen)} of {slots} used, ${slot:,.2f} each: {', '.join(chosen) or 'none'}")
         ask, problems = quotes(ex, chosen)
-        orders = plan(chosen, held, slot, ask, rules)
+        orders = plan(chosen, held, slot, ask, rules, sig)
 
     for s, side, q in orders:
         print(f"  ORDER {side} {q} {s}" + (f", about ${float(q) * ask[s]:,.2f}" if s in ask else ""))
@@ -360,13 +380,13 @@ def run(mode, a, ex=None):
         return print("Stopped. Nothing was sent.")
     st["halted"] = halt
     save(state_file, st)
-    failed = execute(ex, orders, st, day, state_file, log_file, allocation)
+    failed, stuck = execute(ex, orders, st, day, state_file, log_file, allocation, short)
     actual = {s: q for s, q in ex.positions().items() if s in ex.coins or s in mine}
     if actual != {s: Decimal(q) for s, q in st["held"].items()}:
         raise Stop("The positions in Binance do not match the orders just sent. Check the account by hand.")
     for p in failed:
         print(f"  PROBLEM: {p}")
-    if any(p.startswith("SELL") for p in failed):
+    if stuck:
         raise Stop("A position that should be closed is still open. Run this again or close it by hand.")
     if not halt:
         st["done"] = C.date(day)                                         # a buy that was refused is tried again tomorrow
@@ -376,21 +396,21 @@ def run(mode, a, ex=None):
 
 def preview(which, capital):
     now = int(C.get("time")["serverTime"])
-    day, sig = signals(now, C.universe(which))
+    day, sig = signals(now, C.universe(which), (), C.can_short(which))
     rules = {s: {"step": Decimal(str(r["step"])), "min": r["min"]} for s, r in C.exchange_rules().items()}
     slot = C.LEVERAGE * capital * MARGIN_USE / C.SLOTS[which]
     chosen = choose(sig, {}, slot, rules, C.SLOTS[which])
     print(f"PLAN for a new ${capital:,.2f} account, signal of {C.date(day)} 00:00 UTC. No key used, nothing is sent.")
-    print(f"  {sum(v[0] for v in sig.values())} of {len(sig)} coins are LONG. Slots: {len(chosen)} of {C.SLOTS[which]} used, ${slot:,.2f} each")
+    print(f"  {len(sig)} coins: {C.count(sig)}. Slots: {len(chosen)} of {C.SLOTS[which]} used, ${slot:,.2f} each")
     ask = {s: float(C.get(f"ticker/price?symbol={urllib.parse.quote(s)}")["price"]) for s in chosen}
-    orders = plan(chosen, {}, slot, ask, rules)
+    orders = plan(chosen, {}, slot, ask, rules, sig)
     print("\n".join(f"  ORDER {side} {q} {s}, about ${float(q) * ask[s]:,.2f}" for s, side, q in orders) or "  No order needed.")
 
 
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    ap = argparse.ArgumentParser(description="Trend long-only 2x on crypto futures. Sends nothing without --send.")
+    ap = argparse.ArgumentParser(description="Trend 2x on crypto futures. Sends nothing without --send.")
     ap.add_argument("command", nargs="?", choices=["trade", "close", "resume"], default="trade")
     where = ap.add_mutually_exclusive_group()
     where.add_argument("--paper", action="store_true", help="simulated money, no testnet, no key")

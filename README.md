@@ -1,14 +1,15 @@
 # Crypto futures trend bot
 
-Bot trend following long-only untuk futures USDT perpetual di Binance, lengkap dengan paper trading, dashboard balance, dan backtest.
+Bot trend following (long-only, atau long+short) untuk futures USDT perpetual di Binance, lengkap dengan paper trading, dashboard balance, dan backtest.
 
 > **Peringatan.** Ini proyek edukasi, bukan saran investasi. Strateginya **belum terbukti**: tidak lolos uji keberuntungan (deflated Sharpe 43%, batas lulus 95%). Pada leverage 2x, backtest BTC/ETH pernah turun 85% dari puncaknya. Jangan pakai uang yang tidak siap hilang.
 
 ## Aturan strategi
 
-- Long selama penutupan harian terakhir (00:00 UTC) di atas rata-rata 50 hari. Selain itu tidak memegang posisi. Tidak pernah short.
+- Long selama penutupan harian terakhir (00:00 UTC) di atas rata-rata 50 hari. Selain itu tidak memegang posisi.
 - Leverage 2x, margin isolated, dicek sekali sehari pukul 00:15 UTC. Tidak ada stop-loss.
-- Tiga pilihan koin: `major` (BTC dan ETH, maksimal 2 posisi), `plus` (BTC, ETH, XRP, SOL, HYPE, PEPE, maksimal 6 posisi), dan `many` (koin dengan market cap di atas $50 juta, maksimal 10 posisi).
+- Versi long+short, `major_ls` dan `plus_ls`: koinnya sama, tetapi short saat harga di bawah rata-rata. Pilihan lain tidak pernah short.
+- Pilihan koin: `major` (BTC dan ETH, maksimal 2 posisi), `plus` (BTC, ETH, XRP, SOL, HYPE, PEPE, maksimal 6 posisi), dan `many` (koin dengan market cap di atas $50 juta, maksimal 10 posisi).
 
 ## Hasil backtest, modal $500, leverage 2x, sampai 21 Desember 2026
 
@@ -16,9 +17,13 @@ Bot trend following long-only untuk futures USDT perpetual di Binance, lengkap d
 |---|---|---|---|
 | BTC + ETH | +$1.261 | -57% | +$9.181 |
 | 6 koin (`plus`) | +$1.483 | -61% | +$36.122 |
+| BTC + ETH long+short (`major_ls`) | +$3.460 | -70% | +$3.403 (sempat turun 94%) |
+| 6 koin long+short (`plus_ls`) | +$266 | -83% | +$143 |
 | Pantau 164 koin, pegang maksimal 10 | **-$478** | -97% | -$481 |
 
-Versi banyak koin kehilangan hampir seluruh modal. Keunggulan 6 koin atas BTC/ETH tidak signifikan secara statistik (t-stat 0,45 sejak 2024), hampir semuanya berasal dari SOL di 2021, dan koinnya dipilih setelah diketahui sukses. Dengan 4 koin acak sebagai gantinya, untung median sejak 2024 hanya $12. Hasil BTC/ETH pun cenderung terlalu bagus, karena kedua koin dipilih setelah diketahui bertahan dan rata-rata 50 hari adalah yang paling beruntung dari yang diuji.
+Versi banyak koin kehilangan hampir seluruh modal. Keunggulan 6 koin atas BTC/ETH tidak signifikan secara statistik (t-stat 0,45 sejak 2024), hampir semuanya berasal dari SOL di 2021, dan koinnya dipilih setelah diketahui sukses. Dengan 4 koin acak sebagai gantinya, untung median sejak 2024 hanya $12.
+
+Short membuat hasil lebih rapuh. `major_ls` unggul sejak 2024 terutama karena penurunan harga di 2026. Dengan rata-rata 20, 75, atau 100 hari, versi ini rugi sejak 2020, sedangkan long-only tetap untung. Hasil BTC/ETH pun cenderung terlalu bagus, karena kedua koin dipilih setelah diketahui bertahan dan rata-rata 50 hari adalah yang paling beruntung dari yang diuji.
 
 ## Pemasangan
 
@@ -91,4 +96,4 @@ cd backtests
 ..\.venv\Scripts\python -m pytest test_futures_trader.py test_dashboard.py test_coins.py test_many_coins.py
 ```
 
-Tes lainnya memakai data harga di `backtests/data/`, yang tidak disimpan di repo dan diunduh saat backtest pertama dijalankan. `many_coins_backtest.py` dan `plus_coins_backtest.py` butuh `many_data.py` dijalankan lebih dulu. `crypto_trend_backtest.py` butuh salinan [awesome-claude-trading](https://github.com/RitOnchain/awesome-claude-trading) di folder utama.
+Tes lainnya memakai data harga di `backtests/data/`, yang tidak disimpan di repo dan diunduh saat backtest pertama dijalankan. `many_coins_backtest.py`, `plus_coins_backtest.py`, dan `long_short_backtest.py` butuh `many_data.py` dijalankan lebih dulu. `crypto_trend_backtest.py` butuh salinan [awesome-claude-trading](https://github.com/RitOnchain/awesome-claude-trading) di folder utama.

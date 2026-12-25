@@ -70,6 +70,7 @@ def test_pretrade_survives_errors(monkeypatch, naps, capsys):
 def test_dashboard_paper_only(monkeypatch):
     seen = []
     monkeypatch.setattr(dashboard, "configured", lambda: [*dashboard.PAPER, "testnet", "live"])
+    monkeypatch.setattr(dashboard, "papers", lambda: list(dashboard.PAPER))
     monkeypatch.setattr(dashboard, "handler", lambda accounts, *a: seen.append(accounts))
     monkeypatch.setattr(dashboard, "Server", lambda *a: (_ for _ in ()).throw(OSError(1, "stop here")))
     monkeypatch.setattr(sys, "argv", ["dashboard.py", "--paper", "--loop"])

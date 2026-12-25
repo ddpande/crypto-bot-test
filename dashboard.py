@@ -20,7 +20,7 @@ import futures_crypto as C
 import futures_trader as T
 
 PAGE = pathlib.Path(__file__).resolve().parent / "dashboard.html"
-PAPER = {"paper": "major", "paper_plus": "plus", "paper_many": "many"}
+PAPER = {"paper": "major", "paper_major_ls": "major_ls", "paper_plus": "plus", "paper_plus_ls": "plus_ls", "paper_many": "many"}
 REFRESH = {**dict.fromkeys(PAPER, 120), "testnet": 60, "live": 60}      # seconds
 SNAPSHOT, HOUR = 300_000, 3_600_000                       # milliseconds
 CACHE = {}
@@ -40,22 +40,22 @@ def signals(which, now, held):
     coins = C.universe(which)
     key = (now // C.DAY, frozenset(held), tuple(coins))
     if CACHE.get(which, (None,))[0] != key:
-        CACHE[which] = key, T.signals(now, coins, held)[1]
+        CACHE[which] = key, T.signals(now, coins, held, C.can_short(which))[1]
     return CACHE[which][1]
 
 
 def coins(which, now, held):
-    """Held coins first, then the other LONG coins by market cap. `held`: symbol -> dict(qty, pnl, liquidation)."""
+    """Held coins first, then the others with a signal by market cap. `held`: symbol -> dict(qty, pnl, liquidation), qty below 0 is a short."""
     sig = signals(which, now, held)
     prices = {r["symbol"]: float(r["price"]) for r in C.get("ticker/price")}
     out = []
     for s in list(held) + [s for s in sig if sig[s][0] and s not in held]:
-        is_long, close, avg = sig[s]
+        side, close, avg = sig[s]
         price, h = prices.get(s, close), held.get(s, {})
         qty = float(h.get("qty", 0))
-        out.append({"symbol": s, "held": s in held, "signal": "LONG" if is_long else "FLAT", "average": avg, "price": price,
+        out.append({"symbol": s, "held": s in held, "signal": C.side_name(side), "average": avg, "price": price,
                     "qty": qty, "value": qty * price, "pnl": h.get("pnl"), "liquidation": h.get("liquidation")})
-    return {"coins": out, "watched": len(sig), "long": sum(v[0] for v in sig.values()), "slots": C.SLOTS[which]}
+    return {"coins": out, "watched": len(sig), "long": sum(v[0] == 1 for v in sig.values()), "short": sum(v[0] == -1 for v in sig.values()), "slots": C.SLOTS[which]}
 
 
 def thin(points, now):
@@ -134,8 +134,13 @@ def exchange(mode, now, ex=None):
     return payload(mode, which, now, equity, capital, base, peak, snapshots(mode, now, equity), held, orders, note)
 
 
+def papers():
+    """Paper accounts that were started."""
+    return [a for a, which in PAPER.items() if C.paper_state(which)] or ["paper"]
+
+
 def configured():
-    out = list(PAPER)
+    out = papers()
     for mode in ("testnet", "live"):
         try:
             ReadOnly(mode)
@@ -219,7 +224,7 @@ def main():
     ap.add_argument("--no-open", action="store_true", help="do not open the browser")
     a = ap.parse_args()
     network = a.host not in ("127.0.0.1", "localhost")
-    accounts = [x for x in (list(PAPER) if a.paper else configured()) if not (network and x == "live")]
+    accounts = [x for x in (papers() if a.paper else configured()) if not (network and x == "live")]
     try:
         server = Server((a.host, a.port), handler(accounts, a.port, network))
     except OSError as e:

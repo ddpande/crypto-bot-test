@@ -92,3 +92,17 @@ def test_port_is_not_shared():
     with pytest.raises(OSError):
         B.Server(("0.0.0.0", s.server_address[1]), None)
     s.server_close()
+
+
+def test_short_position_is_shown(monkeypatch):
+    monkeypatch.setattr(B, "signals", lambda which, now, held: {"BTCUSDT": (-1, 1.0, 2.0), "ETHUSDT": (1, 1500.0, 1.0)})
+    d = B.coins("major_ls", DAY0, {"BTCUSDT": {"qty": -0.01}})
+    assert (d["long"], d["short"], d["slots"]) == (1, 1, 2)
+    assert d["coins"][0]["signal"] == "SHORT" and d["coins"][0]["value"] == -500 and d["coins"][1]["signal"] == "LONG"
+
+
+def test_only_started_paper_accounts_are_listed(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "OUT", tmp_path)
+    assert B.papers() == ["paper"]
+    for w in ("major", "major_ls"): (tmp_path / f"{C.PAPER[w]}.json").write_text("{}")
+    assert B.papers() == ["paper", "paper_major_ls"]

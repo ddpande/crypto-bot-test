@@ -1,17 +1,19 @@
-"""Crypto futures helper: trend long-only on Binance USDT perpetuals, 2x, many coins.
+"""Crypto futures helper: trend following on Binance USDT perpetuals, 2x, many coins.
 
 NEVER PLACES AN ORDER. It reads free public prices, needs no API key, and only prints and writes files.
 
-Rule: a coin is LONG while its last finished daily close (00:00 UTC) is above its 50-day average, otherwise flat. Never short.
-Three coin sets, each with its own paper account:
+Rule: a coin is LONG while its last finished daily close (00:00 UTC) is above its 50-day average, otherwise flat.
+Five coin sets, each with its own paper account:
   many    trader/coins.json, market cap above $50 million (refresh about once a month: python coins.py), at most 10 held
   major   BTC and ETH, at most 2 held
   plus    BTC, ETH, XRP, SOL, HYPE and 1000PEPE, all 6 can be held (backtests/plus_coins_backtest.py)
-The account is split into 10, 2 or 6 equal slots, position = leverage x slot. A coin keeps its slot until its signal ends. A free
+  major_ls, plus_ls   the same coins, but SHORT instead of flat below the average. The other three sets never short
+The account is split into equal slots (10, 2 or 6), position = leverage x slot. A coin keeps its slot until its signal ends. A free
 slot goes to the largest coin by market cap with a LONG signal that the slot can afford. Empty slots stay in cash. Once a day
 at 00:15 UTC.
 
-WARNING: in the backtest (backtests/many_coins_backtest.py) `many` lost nearly the whole account while `major` made money.
+WARNING: in the backtest (backtests/many_coins_backtest.py) `many` lost nearly the whole account while `major` made money. Shorting made
+the results less reliable: `plus_ls` earned almost nothing, `major_ls` lost with most other averages (backtests/long_short_backtest.py).
 
   python futures_crypto.py                         today's coins and sizes for $500, set `many`
   python futures_crypto.py --coins major           same for BTC and ETH
@@ -19,7 +21,7 @@ WARNING: in the backtest (backtests/many_coins_backtest.py) `many` lost nearly t
   python futures_crypto.py paper --coins many      start that paper account, later: update it (missed days are filled in)
 
 The paper account uses real prices, real funding, exchange minimum orders, liquidation, and 0.07% cost per side for BTC and
-ETH, 0.15% for other coins. Files in trader/: futures_crypto_paper (major), futures_crypto_paper_many and futures_crypto_paper_plus, .json and .csv.
+ETH, 0.15% for other coins. Files in trader/: futures_crypto_paper (major), futures_crypto_paper_<set> for the others, .json and .csv.
 To start over, delete the .json file.
 
 Backtests: backtests/many_coins_backtest.py and futures_levels_backtest.py. The rule can lose most of the account and its edge
@@ -31,8 +33,9 @@ from datetime import datetime, timezone
 
 API = "https://fapi.binance.com/fapi/v1/"
 OUT = pathlib.Path(__file__).resolve().parent / "trader"
-PAPER = {"major": "futures_crypto_paper", "many": "futures_crypto_paper_many", "plus": "futures_crypto_paper_plus"}
-SLOTS = {"major": 2, "many": 10, "plus": 6}
+PAPER = {"major": "futures_crypto_paper", "many": "futures_crypto_paper_many", "plus": "futures_crypto_paper_plus",
+         "major_ls": "futures_crypto_paper_major_ls", "plus_ls": "futures_crypto_paper_plus_ls"}
+SLOTS = {"major": 2, "many": 10, "plus": 6, "major_ls": 2, "plus_ls": 6}
 PLUS = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "HYPEUSDT", "1000PEPEUSDT"]
 COINS = {"BTCUSDT": 50.0, "ETHUSDT": 20.0}              # smallest order in dollars, used when no exchange rules are given
 MA, LEVERAGE, COST, COST_OTHER, MAINT, MAINT_OTHER, STEP = 50, 2, 0.0007, 0.0015, 0.005, 0.015, 0.001
@@ -61,11 +64,25 @@ def paged(path, start, limit, key):
         start = int(d[-1][key]) + 1
 
 
+def can_short(which):
+    return which.endswith("_ls")
+
+
+def side_name(side):
+    return {1: "LONG", -1: "SHORT"}.get(int(side), "FLAT")
+
+
+def count(sig):
+    """How many coins are LONG, and SHORT if there are any, for example `3 LONG, 2 SHORT`."""
+    n = [sum(v[0] == k for v in sig.values()) for k in (1, -1)]
+    return f"{n[0]} LONG" + (f", {n[1]} SHORT" if n[1] else "")
+
+
 def universe(which="many"):
     """Coins from the largest to the smallest market cap."""
-    if which == "major":
+    if which in ("major", "major_ls"):
         return list(COINS)
-    if which == "plus":
+    if which in ("plus", "plus_ls"):
         return list(PLUS)
     f = OUT / "coins.json"
     if not f.exists():
@@ -105,21 +122,22 @@ def fetch_day(s, day):
 
 
 # ---------------------------------------------------------------- rule
-def signal(close, day):
-    """(is long, last close, average) using only days finished before `day` starts."""
+def signal(close, day, short=False):
+    """(side, last close, average): side is 1 long, 0 flat, and with `short` -1 short. Uses only days finished before `day` starts."""
     want = [day - k * DAY for k in range(1, MA + 1)]
     if any(t not in close for t in want):
         sys.exit(f"Daily prices are incomplete for {date(day)}. No signal: do not guess a position.")
     avg = sum(close[t] for t in want) / MA
-    return close[want[0]] > avg, close[want[0]], avg
+    last = close[want[0]]
+    return (1 if last > avg else -1 if short and last < avg else 0), last, avg
 
 
-def signals(close, day, held=()):
-    """symbol -> (is long, close, average). A coin without complete prices is left out, unless it is held: then stop."""
+def signals(close, day, held=(), short=False):
+    """symbol -> (side, close, average). A coin without complete prices is left out, unless it is held: then stop."""
     out = {}
     for s, c in close.items():
         try:
-            out[s] = signal(c, day)
+            out[s] = signal(c, day, short)
         except SystemExit:
             if s in held:
                 raise
@@ -127,7 +145,7 @@ def signals(close, day, held=()):
 
 
 def pick(sig, held, slots, affordable):
-    """Coins that own a slot: held coins that are still LONG, then the largest LONG coins. `sig` is ordered by market cap."""
+    """Coins that own a slot: held coins that still have a signal, then the largest others that have one. `sig` is ordered by market cap."""
     keep = [s for s in sig if s in held and sig[s][0]]
     free = [s for s in sig if s not in held and sig[s][0] and affordable(s)]
     return keep + free[:max(slots - len(keep), 0)]
@@ -137,9 +155,9 @@ def quantity(dollars, price, step=STEP):
     return round(math.floor(dollars / price / step + 1e-9) * step, 10)
 
 
-def run_day(day, eq, q, close, load, leverage, slots, rules):
-    """One day from 00:15 to 00:15. `q`: symbol -> quantity, changed in place. Returns the row, or None before the first bar."""
-    sig = signals(close, day, [s for s in q if q[s]])
+def run_day(day, eq, q, close, load, leverage, slots, rules, short=False):
+    """One day from 00:15 to 00:15. `q`: symbol -> quantity (negative when short), changed in place. Returns the row, or None before the first bar."""
+    sig = signals(close, day, [s for s in q if q[s]], short)
     slot = leverage * eq / slots
     chosen = pick(sig, {s for s in q if q[s]}, slots, lambda s: s in rules and quantity(slot, sig[s][1], rules[s]["step"]) * sig[s][1] >= rules[s]["min"])
     touched = [s for s in {**dict.fromkeys(chosen), **{s: None for s in q if q[s]}}]
@@ -149,8 +167,8 @@ def run_day(day, eq, q, close, load, leverage, slots, rules):
     cost, change, fill = 0.0, [], {s: bars[day + BAR][0] for s, (bars, _) in data.items()}
     for s in touched:
         r, have = rules.get(s, {"step": STEP, "min": 5.0}), q.get(s, 0.0)
-        want = quantity(slot, fill[s], r["step"]) if s in chosen else 0.0
-        if want * fill[s] < r["min"] and have == 0:
+        want = sig[s][0] * quantity(slot, fill[s], r["step"]) if s in chosen else 0.0
+        if abs(want) * fill[s] < r["min"] and have * want <= 0:
             want = 0.0
         if want == 0 or abs(want - have) * fill[s] >= r["min"]:
             if want != have:
@@ -166,8 +184,8 @@ def run_day(day, eq, q, close, load, leverage, slots, rules):
         done &= after is not None
         mark = after[0] if after else window[-1][3]
         pay = q[s] * fill[s] * sum(r for t, r in fund if day + BAR < t <= day + DAY)
-        result, low = q[s] * (mark - fill[s]) - pay, min(b[2] for b in window)
-        if q[s] and q[s] * (low - fill[s]) <= -(margin - (MAINT if s in COINS else MAINT_OTHER) * q[s] * fill[s]):
+        result, worst = q[s] * (mark - fill[s]) - pay, min(b[2] for b in window) if q[s] > 0 else max(b[1] for b in window)
+        if q[s] and q[s] * (worst - fill[s]) <= -(margin - (MAINT if s in COINS else MAINT_OTHER) * abs(q[s]) * fill[s]):
             result, pay = -margin, 0.0
             change.append(f"LIQUIDATED {s}")
             q[s] = 0.0
@@ -179,13 +197,13 @@ def run_day(day, eq, q, close, load, leverage, slots, rules):
             "funding": round(funding, 4), "holding": dict(q), "_equity": eq + pnl}
 
 
-def simulate(data, start, capital, leverage, slots=None, rules=None):
+def simulate(data, start, capital, leverage, slots=None, rules=None, short=False):
     """Replay every day since `start` from prices already in memory. The last day may still be running."""
     rules = rules or {s: {"step": STEP, "min": m} for s, m in COINS.items()}
     close, load = {s: d["close"] for s, d in data.items()}, lambda s, day: (data[s]["bars"], data[s]["fund"])
     eq, q, rows, day = capital, {}, [], start
     while all(day + BAR in d["bars"] for d in data.values()):
-        rows.append(run_day(day, eq, q, close, load, leverage, slots or len(data), rules))
+        rows.append(run_day(day, eq, q, close, load, leverage, slots or len(data), rules, short))
         rows[-1]["finished"] &= all(day + DAY + BAR in d["bars"] for d in data.values())
         eq, day = rows[-1]["_equity"], day + DAY
     return rows
@@ -199,14 +217,14 @@ def date(ms):
 def show_position(which, capital, leverage, now):
     day = now // DAY * DAY
     coins, rules, slots = universe(which), exchange_rules(), SLOTS[which]
-    sig, slot = signals(closes(coins, day, now), day), leverage * capital / slots
+    sig, slot = signals(closes(coins, day, now), day, short=can_short(which)), leverage * capital / slots
     chosen = pick(sig, (), slots, lambda s: s in rules and quantity(slot, sig[s][1], rules[s]["step"]) * sig[s][1] >= rules[s]["min"])
-    print(f"TREND LONG-ONLY {leverage}x | ${capital:,.2f} account | signal from the {date(day - DAY)} close (00:00 UTC) | no order is sent")
-    print(f"{sum(v[0] for v in sig.values())} of {len(sig)} coins are LONG, at most {slots} are held, ${slot:,.2f} each\n")
+    print(f"TREND {'LONG/SHORT' if can_short(which) else 'LONG-ONLY'} {leverage}x | ${capital:,.2f} account | signal from the {date(day - DAY)} close (00:00 UTC) | no order is sent")
+    print(f"{len(sig)} coins: {count(sig)}, at most {slots} are held, ${slot:,.2f} each\n")
     for s in chosen:
         price = float(get(f"ticker/price?symbol={urllib.parse.quote(s)}")["price"])
         q = quantity(slot, price, rules[s]["step"])
-        print(f"{s:14s} close {sig[s][1]:,.6g} vs average {sig[s][2]:,.6g} ({100 * (sig[s][1] / sig[s][2] - 1):+.1f}%) | now {price:,.6g} | size {q:.10g} = ${q * price:,.2f}")
+        print(f"{side_name(sig[s][0]):5s} {s:14s} close {sig[s][1]:,.6g} vs average {sig[s][2]:,.6g} ({100 * (sig[s][1] / sig[s][2] - 1):+.1f}%) | now {price:,.6g} | size {q:.10g} = ${q * price:,.2f}")
     print("No coin qualifies: stay in cash." if not chosen else f"{slots - len(chosen)} slot(s) stay in cash." if len(chosen) < slots else "")
     print(f"Next check: after {date(day + DAY)} 00:00 UTC.")
 
@@ -239,11 +257,11 @@ def paper_rows(which, st, now):
     coins, rules = universe(which), exchange_rules()
     held = dict(rows[-1]["holding"]) if rows else {}
     close = closes(list(dict.fromkeys(coins + list(held))), day, now)
-    for s in set(close) - set(coins):                                    # left the coin list: no signal, so it is sold
+    for s in set(close) - set(coins):                                    # left the coin list: no signal, so it is closed
         close[s] = {t: 0.0 for t in close[s]}
     eq = rows[-1]["_equity"] if rows else st["capital"]
     while now >= day + BAR:
-        row = run_day(day, eq, held, close, fetch_day, st["leverage"], st["slots"], rules)
+        row = run_day(day, eq, held, close, fetch_day, st["leverage"], st["slots"], rules, can_short(which))
         if row is None:
             break
         row["finished"] &= now >= day + DAY + BAR
@@ -335,7 +353,7 @@ def watch(which, capital, leverage, loop):
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    ap = argparse.ArgumentParser(description="Trend long-only signals and paper trading for crypto futures. Never places orders.")
+    ap = argparse.ArgumentParser(description="Trend signals and paper trading for crypto futures. Never places orders.")
     ap.add_argument("command", nargs="?", choices=["signal", "paper"], default="signal")
     ap.add_argument("--coins", choices=list(SLOTS), help="default many; with --paper: every account that exists")
     ap.add_argument("--paper", action="store_true", help="update the paper accounts, simulated money")

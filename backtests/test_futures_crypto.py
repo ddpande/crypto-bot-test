@@ -72,6 +72,25 @@ def test_paper_continues_from_saved_days(tmp_path, monkeypatch, data):
 def test_plus_set(monkeypatch):
     coins = C.universe("plus")
     assert len(coins) == C.SLOTS["plus"] == 6 and {"SOLUSDT", "HYPEUSDT", "XRPUSDT", "1000PEPEUSDT"} < set(coins)
-    assert set(C.PAPER) == set(C.SLOTS) and len(set(C.PAPER.values())) == 3
+    assert set(C.PAPER) == set(C.SLOTS) and len(set(C.PAPER.values())) == 5
     import dashboard
     assert set(dashboard.PAPER.values()) == set(C.SLOTS)
+
+
+@pytest.mark.parametrize("start,lev", [("2024-01-01", 2), ("2021-01-01", 1)])
+def test_long_short_matches_backtest(data, start, lev):
+    t = pd.Timestamp(start); ms = int(t.timestamp() * 1000)
+    near = {s: {**d, "fund": [x for x in d["fund"] if x[0] >= ms]} for s, d in data.items()}
+    b = F.bars()
+    want, info = F.simulate(b, F.signals(b["signal"])["trend_ls"], lev, 500, start)
+    got = [r for r in C.simulate(near, ms, 500, lev, short=True) if r["finished"]]
+    assert max(abs(r["_equity"] / w - 1) for r, w in zip(got, want)) < 1e-9 and len(got) == len(want)
+    assert sum(r["orders"].count("LIQUIDATED") for r in got) == info["liq"]
+    assert any(n < 0 for r in got for n in r["holding"].values())
+
+
+def test_only_ls_sets_short():
+    close = {-k * C.DAY: 1.0 if k == 1 else 2.0 for k in range(1, 51)}
+    assert C.signal(close, 0)[0] == 0 and C.signal(close, 0, True)[0] == -1
+    assert C.signal(dict.fromkeys(close, 0.0), 0, True)[0] == 0           # a coin that left the list is closed, not shorted
+    assert [w for w in C.SLOTS if C.can_short(w)] == ["major_ls", "plus_ls"] and C.universe("plus_ls") == C.universe("plus")
